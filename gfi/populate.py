@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from operator import itemgetter
 from os import getenv, path
 from typing import TypedDict, Dict, Union, Sequence, Optional
+from urllib.parse import urlsplit
 
 import toml
 
@@ -24,7 +25,9 @@ MAX_CONCURRENCY = 5  # max number of requests to make to GitHub in parallel
 REPO_DATA_FILE = "data/repositories.toml"
 REPO_GENERATED_DATA_FILE = "data/generated.json"
 TAGS_GENERATED_DATA_FILE = "data/tags.json"
-GH_URL_PATTERN = re.compile(r"[http://|https://]?github.com/(?P<owner>[\w\.-]+)/(?P<name>[\w\.-]+)/?")
+ALLOWED_GH_SCHEMES = {"http", "https"}
+ALLOWED_GH_HOSTS = {"github.com", "www.github.com"}
+GH_SEGMENT_PATTERN = re.compile(r"^[\w.-]+$")
 LABELS_DATA_FILE = "data/labels.json"
 ISSUE_STATE = "open"
 ISSUE_SORT = "created"
@@ -113,11 +116,28 @@ class GitHubRateLimiter:
 
 
 def parse_github_url(url: str) -> dict:
-    """Take the GitHub repo URL and return a tuple with owner login and repo name."""
-    match = GH_URL_PATTERN.search(url)
-    if match:
-        return match.groupdict()
-    return {}
+    """Take the GitHub repo URL and return a dict with owner login and repo name."""
+    raw = url.strip()
+    if not raw:
+        return {}
+
+    candidate = raw if "://" in raw else f"https://{raw}"
+    parsed = urlsplit(candidate)
+
+    if parsed.scheme not in ALLOWED_GH_SCHEMES or parsed.hostname not in ALLOWED_GH_HOSTS:
+        return {}
+
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    if len(segments) < 2:
+        return {}
+
+    owner, name = segments[0], segments[1]
+    if owner in {".", ".."} or name in {".", ".."}:
+        return {}
+    if not GH_SEGMENT_PATTERN.fullmatch(owner) or not GH_SEGMENT_PATTERN.fullmatch(name):
+        return {}
+
+    return {"owner": owner, "name": name}
 
 
 class RepositoryIdentifier(TypedDict):
